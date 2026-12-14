@@ -1,0 +1,68 @@
+---
+# An existing install keeps its storage engine. Without this, a ClickHouse
+# range that pulls a newer nano-ludus picks up the spool default and gets a
+# second, empty stack on other ports. install.sh refuses an engine switch only
+# when .env records NANO_STORAGE_ENGINE, and installs before v2.6 never wrote
+# it, so the role checks before it changes anything.
+- name: Check for an existing install's settings
+  ansible.builtin.stat:
+    path: "{{ nanosiem_install_dir }}/.env"
+  register: _nanosiem_engine_env
+
+- name: Read the existing install's settings
+  ansible.builtin.slurp:
+    src: "{{ nanosiem_install_dir }}/.env"
+  register: _nanosiem_engine_env_content
+  no_log: true
+  when: _nanosiem_engine_env.stat.exists
+
+# Parsed the way install.sh's env_value does: the last NANO_STORAGE_ENGINE=
+# line wins. Engine names are letters only, so everything else (quotes,
+# carriage returns, spaces) is dropped. Only the engine name leaves the
+# no_log task above.
+- name: Read the recorded storage engine
+  ansible.builtin.set_fact:
+    _nanosiem_recorded_engine: >-
+      {{ (_nanosiem_engine_env_content.content | b64decode
+          | regex_findall('(?m)^NANO_STORAGE_ENGINE=(.*)$')
+          | last | default('') | regex_replace('[^A-Za-z]', '') | lower)
+         if _nanosiem_engine_env.stat.exists else '' }}
+
+# Installs from before v2.6 ran only ClickHouse and did not record the engine.
+# Their ClickHouse data volume identifies them; an install that stopped before
+# writing anything has neither and is not treated as ClickHouse.
+- name: List docker volumes for an unrecorded engine
+  ansible.builtin.command: docker volume ls --format '{{ '{{' }}.Name{{ '}}' }}'
+  register: _nanosiem_engine_volumes
+  changed_when: false
+  failed_when: false
+  when:
+    - _nanosiem_engine_env.stat.exists
+    - _nanosiem_recorded_engine | length == 0
+
+- name: Work out the existing storage engine
+  ansible.builtin.set_fact:
+    _nanosiem_existing_engine: >-
+      {{ 'nanostore' if _nanosiem_recorded_engine in ['spool', 'nanostore']
+         else _nanosiem_recorded_engine if _nanosiem_recorded_engine | length > 0
+         else 'clickhouse' if (_nanosiem_engine_volumes.stdout_lines | default([])
+                               | select('search', 'clickhouse') | list | length > 0)
+         else '' }}
+    _nanosiem_requested_engine: "{{ 'nanostore' if _nanosiem_is_spool | bool else 'clickhouse' }}"
+
+- name: Refuse to switch the storage engine
+  ansible.builtin.fail:
+    msg: >-
+      {{ nanosiem_install_dir }} already runs the
+      {{ 'nano/spool' if _nanosiem_existing_engine == 'nanostore' else 'ClickHouse' }}
+      engine, and this deploy asks for
+      {{ 'nano/spool' if _nanosiem_requested_engine == 'nanostore' else 'ClickHouse' }}.
+      The role never switches engines. To keep this install, set
+      nanosiem_storage_engine: {{ 'spool' if _nanosiem_existing_engine == 'nanostore' else 'clickhouse' }}
+      in the SIEM's role_vars{{ ', and nano_api_port: 80 and nano_ingest_port: 8088 in the proxy role_vars'
+      if _nanosiem_existing_engine == 'clickhouse' else '' }}. Moving a ClickHouse
+      install to nano/spool is a cutover (./install.sh --cutover-to-nanostore on
+      the SIEM), not a role setting; see "Updating nano" in the README.
+  when:
+    - _nanosiem_existing_engine | length > 0
+    - _nanosiem_existing_engine != _nanosiem_requested_engine
