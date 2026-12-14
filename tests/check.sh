@@ -86,14 +86,18 @@ if not pinned or 'nanosiem_ref: "v{{ nanosiem_version }}"' not in stack_defaults
 range_pin = re.search(r"^\s*nanosiem_version:", range_config, re.M)
 if range_pin:
     errs.append("range-config sets nanosiem_version; the nano_stack default is its only definition")
-if pinned and tuple(map(int, pinned.group(1).split("."))) < (2, 0, 35):
-    errs.append(f"nano_stack pins {pinned.group(1)}; --non-interactive needs 2.0.35 or later")
+if pinned and tuple(map(int, pinned.group(1).split("."))) < (2, 6, 0):
+    errs.append(f"nano_stack pins {pinned.group(1)}; default nano/spool engine needs 2.6.0 or later")
 if re.search(r"^\s*nanosiem_ref:", range_config, re.M):
     errs.append("range-config overrides nanosiem_ref; bump the nano_stack nanosiem_version default instead")
-if "ClickHouse" not in stack_text:
-    errs.append("nano_stack does not identify the v2 ClickHouse contract")
-if "grep -qw avx2 /proc/cpuinfo" not in stack_text or "x86-64-v3" not in stack_text:
-    errs.append("nano_stack does not preflight the ClickHouse AVX2 requirement")
+if 'nanosiem_storage_engine: "spool"' not in stack_defaults:
+    errs.append("nano_stack does not default nanosiem_storage_engine to spool")
+if "NANO_STORAGE_ENGINE" not in stack_text or "docker-compose.nanostore.yml" not in stack_text or "nano-spool" not in stack_text:
+    errs.append("nano_stack does not identify the v2.6 nano/spool contract")
+if "not (_nanosiem_is_spool | bool)" not in stack_text or "grep -qw avx2 /proc/cpuinfo" not in stack_text:
+    errs.append("nano_stack AVX2 check must be gated on legacy ClickHouse only, not nano/spool")
+if "docker compose --env-file .env -f" not in stack_text:
+    errs.append("nano_stack docker compose must pass --env-file .env so deploy/compose/docker-compose.nanostore.yml reads /opt/nano/.env")
 if "lookup('ansible.builtin.env', 'HOME')" in stack_text or "delegate_to: localhost" in stack_text:
     errs.append("nano_stack writes secrets on the Ludus controller instead of the SIEM")
 if 'exec bash "$2" --non-interactive' not in stack_text or "setsid" in stack_text:

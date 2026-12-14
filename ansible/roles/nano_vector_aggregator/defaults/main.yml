@@ -10,7 +10,8 @@
 #
 #   hec    (default) HEC, one token per source. The only lane that works
 #          against BOTH targets:
-#            - an open-core v2 install:    http://<siem-ip>:8088
+#            - an open-core v2.6+ nano/spool install: http://<siem-ip>:18080
+#              (or :8088 for legacy ClickHouse via nano_ingest_port: 8088)
 #              tokens = issued by this role, one bound to each source
 #            - a dedicated hosted tenant:  https://<tenant>.ingest.nano.rs
 #              tokens = ingest credentials issued in Settings > Add data
@@ -18,9 +19,13 @@
 nano_ingest_mode: hec
 
 # hec: the base URL of the HEC endpoint, without a path. Vector appends
-# /services/collector/event. Empty = derive http://<nanosiem_siem_ip>:8088,
+# /services/collector/event. Empty = derive http://<nanosiem_siem_ip>:<nano_ingest_port>,
 # which is the open-core install inside the range.
 nano_ingest_url: ""
+# In-range SIEM ports (defaults match nano v2.6+ nano/spool; set 8088 / 80 for
+# a legacy ClickHouse range).
+nano_ingest_port: 18080
+nano_api_port: 8080
 
 # ---- Ingest tokens (NAN-3841, nano's NAN-3806 model) ----
 # nano decides the log source from the TOKEN alone: every ingest token is
@@ -57,8 +62,8 @@ nano_ingest_sources:
 
 # ---- Token provisioning (open-core nano) ----
 # The nano API the role issues per-source tokens from. Empty = derive
-# http://<nanosiem_siem_ip> when the range ships to its own SIEM (no
-# nano_ingest_url); a hosted tenant is never provisioned here.
+# http://<nanosiem_siem_ip>:<nano_api_port> (omitting :80) when the range ships
+# to its own SIEM (no nano_ingest_url); a hosted tenant is never provisioned here.
 nano_api_url: ""
 # Credentials for that API, with the settings:system permission (an admin).
 # An API key (sent as X-API-Key) is preferred; otherwise the role logs in with
@@ -86,8 +91,10 @@ nano_ingest_token_name_prefix: "ludus-{{ inventory_hostname | regex_replace('[^A
 # that source's token, and fail on a 401/403 with what to do about it.
 nano_ingest_verify_tokens: true
 
-# HEC receipts are enabled on current open-core and hosted collector-v2.
-# Empty = enabled; false is only for an older endpoint without HEC ACK support.
+# HEC receipts (Splunk /services/collector/ack):
+# nano/spool (:18080) does not implement /services/collector/ack and relies on
+# synchronous HTTP 200 durability; hosted collector-v2 and legacy ClickHouse
+# (:8088) support HEC ACK polling. Empty = auto (false for :18080, true otherwise).
 nano_ingest_indexer_acknowledgements: ""
 
 # hec: verify the endpoint's TLS certificate (https URLs only).

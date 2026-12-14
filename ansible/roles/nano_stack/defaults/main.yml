@@ -11,9 +11,13 @@ nanosiem_repo_url: "https://github.com/nano-rs/nano.git"
 # and install.sh clones the same tag into nanosiem_install_dir, so the
 # installer, compose files and images.lock all describe one release.
 # This is the only place the range names its release: bump it here.
-# 2.0.35 is the minimum, for install.sh --non-interactive.
-nanosiem_version: "2.0.36"
+# 2.6.0 is the minimum for the default nano/spool storage engine; 2.6.1 is the first GA open-core cut.
+nanosiem_version: "2.6.1"
 nanosiem_ref: "v{{ nanosiem_version }}"
+# Storage engine: `spool` (default, pure Rust + OCSF 1.10.0 via
+# deploy/compose/docker-compose.nanostore.yml — zero ClickHouse, zero Vector,
+# no AVX2 requirement) or `clickhouse` (legacy single-node ClickHouse + Vector).
+nanosiem_storage_engine: "spool"
 # The one-line installer endpoint. The role compares it with the tagged
 # install.sh and reports drift without failing, because get.nano.rs moves to
 # each new release. Empty skips the comparison.
@@ -35,7 +39,13 @@ nanosiem_install_timeout: 3600
 nanosiem_rerun_install: false
 
 # ---- Admin account ----
-nanosiem_base_url: "http://{{ ansible_default_ipv4.address }}"
+# Fresh nano/spool installs bind UI/API on :8080 and push ingest on :18080;
+# legacy ClickHouse installs bind UI/API on :80 and HEC on :8088.
+# These mirror install.sh's engine defaults (if you override them, also configure
+# NANO_WEB_PORT / NANO_INGEST_PORT in the target host's .env).
+nanosiem_web_port: "{{ 8080 if nanosiem_storage_engine in ['spool', 'nanostore'] else 80 }}"
+nanosiem_ingest_port: "{{ 18080 if nanosiem_storage_engine in ['spool', 'nanostore'] else 8088 }}"
+nanosiem_base_url: "{{ 'http://' ~ ansible_default_ipv4.address ~ ('' if (nanosiem_web_port | int) == 80 else ':' ~ (nanosiem_web_port | string)) }}"
 nanosiem_admin_email: "admin@lab.local"
 nanosiem_admin_name: "Lab Admin"
 # Empty = generate once per range. Never put a real password in this public repo.
@@ -46,7 +56,7 @@ nanosiem_admin_file: /root/.nano-lab-admin
 # ---- Profile and network ----
 nanosiem_schema_profile: ocsf
 # Remote authenticated ingest only. Raw OTLP and Vector native remain loopback.
-nanosiem_firewall_ports: [80, 8080, 8088]
+nanosiem_firewall_ports: "{{ [80, nanosiem_web_port | int, nanosiem_ingest_port | int] | unique }}"
 
 # ---- Parsers ----
 # OCSF parsers required by the range. Empty list deploys none.

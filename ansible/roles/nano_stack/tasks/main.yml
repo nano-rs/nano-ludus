@@ -1,19 +1,41 @@
 ---
-# ClickHouse 26.6+ has no amd64 compatibility image and requires AVX2. Fail
-# before cloning or pulling so a Proxmox CPU-model mismatch is actionable.
+- name: Validate the storage engine selection
+  ansible.builtin.assert:
+    that:
+      - nanosiem_storage_engine in ['spool', 'nanostore', 'clickhouse']
+    fail_msg: "nanosiem_storage_engine must be 'spool' (default) or 'clickhouse' (got: {{ nanosiem_storage_engine }})"
+    quiet: true
+
+- name: Derive engine-specific compose file and ports
+  ansible.builtin.set_fact:
+    _nanosiem_is_spool: "{{ nanosiem_storage_engine in ['spool', 'nanostore'] }}"
+    _nanosiem_compose_file: >-
+      {{ 'deploy/compose/docker-compose.nanostore.yml'
+         if nanosiem_storage_engine in ['spool', 'nanostore']
+         else 'docker-compose.opensource.yml' }}
+    _nanosiem_local_api_base: >-
+      http://localhost{{ '' if (nanosiem_web_port | int) == 80 else ':' ~ (nanosiem_web_port | string) }}
+
+# ClickHouse 26.6+ has no amd64 compatibility image and requires AVX2.
+# nano/spool is pure Rust and does not require AVX2; only enforce AVX2 when
+# explicitly deploying the legacy ClickHouse engine.
 - name: Check x86-64 CPU support for ClickHouse 26.6+
   ansible.builtin.command: grep -qw avx2 /proc/cpuinfo
   register: _nanosiem_avx2
   changed_when: false
   failed_when: false
-  when: ansible_facts['architecture'] in ['x86_64', 'amd64']
+  when:
+    - not (_nanosiem_is_spool | bool)
+    - ansible_facts['architecture'] in ['x86_64', 'amd64']
 
 - name: Require AVX2 for ClickHouse 26.6+
   ansible.builtin.fail:
     msg: >-
       nano v2's ClickHouse 26.6+ image requires AVX2. Expose AVX2 to this VM
-      (Proxmox CPU type 'host' or x86-64-v3) and redeploy the range.
+      (Proxmox CPU type 'host' or x86-64-v3) or switch to the default
+      nanosiem_storage_engine: spool and redeploy the range.
   when:
+    - not (_nanosiem_is_spool | bool)
     - ansible_facts['architecture'] in ['x86_64', 'amd64']
     - _nanosiem_avx2.rc != 0
 
@@ -56,18 +78,23 @@
 
 - name: Read the source compose file
   ansible.builtin.slurp:
-    src: "{{ nanosiem_source_dir }}/docker-compose.opensource.yml"
+    src: "{{ nanosiem_source_dir }}/{{ _nanosiem_compose_file }}"
   register: _nanosiem_compose
 
-- name: Require the v2 ClickHouse installer
+- name: Require the v2 open-core installer contract
   ansible.builtin.assert:
     that:
       - "'RELEASE_FLOOR_MAJOR=2' in (_nanosiem_installer.content | b64decode)"
       - "'NANO_SCHEMA_PROFILE' in (_nanosiem_installer.content | b64decode)"
-      - "'clickhouse/clickhouse-server' in (_nanosiem_compose.content | b64decode)"
+      - >-
+        ('nano-spool' in (_nanosiem_compose.content | b64decode)
+         and 'NANO_STORAGE_ENGINE' in (_nanosiem_installer.content | b64decode))
+        if (_nanosiem_is_spool | bool)
+        else ('clickhouse/clickhouse-server' in (_nanosiem_compose.content | b64decode))
     fail_msg: >-
-      {{ nanosiem_repo_url }}@{{ nanosiem_ref }} is not the v2 ClickHouse
-      open-core source. Pin a v2 open-core release with nanosiem_version.
+      {{ nanosiem_repo_url }}@{{ nanosiem_ref }} does not match the v2
+      {{ nanosiem_storage_engine }} open-core contract. Pin a v2.6+ release
+      with nanosiem_version (or set nanosiem_storage_engine: clickhouse).
     quiet: true
 
 # A tag whose images.lock records another release would mix one release's
@@ -202,6 +229,7 @@
       NANO_ADMIN_NAME: "{{ nanosiem_admin_name }}"
       NANO_ADMIN_PASSWORD: "{{ _nanosiem_admin_password }}"
       NANO_SCHEMA_PROFILE: "{{ nanosiem_schema_profile }}"
+      NANO_STORAGE_ENGINE: "{{ nanosiem_storage_engine }}"
       COMPOSE_PARALLEL_LIMIT: "1"
   no_log: true
   when: _nanosiem_run_install | bool
@@ -343,7 +371,7 @@
 
 - name: Ensure the v2 stack is up
   ansible.builtin.command:
-    cmd: docker compose -f docker-compose.opensource.yml up -d
+    cmd: "docker compose --env-file .env -f {{ _nanosiem_compose_file }} up -d"
     chdir: "{{ nanosiem_install_dir }}"
   environment:
     COMPOSE_PARALLEL_LIMIT: "1"
@@ -355,7 +383,7 @@
 
 - name: Wait for the API through nginx
   ansible.builtin.uri:
-    url: "http://localhost/api/health"
+    url: "{{ _nanosiem_local_api_base }}/api/health"
     status_code: 200
   register: nanosiem_health
   retries: 60
@@ -364,7 +392,7 @@
 
 - name: Wait for HEC
   ansible.builtin.uri:
-    url: "http://localhost:8088/services/collector/health"
+    url: "http://localhost:{{ nanosiem_ingest_port }}/services/collector/health"
     status_code: 200
   register: nanosiem_hec
   retries: 30
@@ -384,8 +412,8 @@
       UI / API:  {{ nanosiem_base_url }}
       Admin:     {{ nanosiem_admin_email }} (password in {{ nanosiem_admin_file }})
       Release:   v{{ nanosiem_version }} ({{ nanosiem_repo_url }}@{{ nanosiem_ref }})
-      Profile:   OCSF on ClickHouse
-      Ingest:    HEC http://{{ ansible_default_ipv4.address }}:8088/services/collector/event
+      Profile:   {{ 'OCSF 1.10.0 on nano/spool' if (_nanosiem_is_spool | bool) else 'OCSF on ClickHouse' }}
+      Ingest:    HEC http://{{ ansible_default_ipv4.address }}:{{ nanosiem_ingest_port }}/services/collector/event
       Parsers:   {{ nanosiem_parsers | join(', ') if nanosiem_parsers | length > 0 else 'none' }}
       The range aggregator issues one source-bound token per parser route.
       ============================================

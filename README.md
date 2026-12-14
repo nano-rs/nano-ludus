@@ -1,14 +1,15 @@
 # nano v2 Ludus Lab
 
-A complete [nano](https://nano.rs) v2 SIEM lab on [Ludus](https://ludus.cloud):
+A complete [nano](https://nano.rs) v2.6+ SIEM lab on [Ludus](https://ludus.cloud):
 an Active Directory domain, three Windows endpoints, Sysmon and Windows Event
 Logs, a Vector aggregator, OCSF parsers, and the nano open-core stack backed by
-ClickHouse. An optional Conduit proxy adds HTTP activity telemetry.
+`nano/spool` (pure Rust + OCSF 1.10.0, zero ClickHouse, zero server-side
+Vector). An optional Conduit proxy adds HTTP activity telemetry.
 
 ```text
 DC01 ─┐
-SRV01 ├─ Vector 0.62 :9000 ─► proxy / aggregator ─ HEC :8088 ─► nano v2
-WS01 ─┘                         + Conduit                         OCSF / ClickHouse
+SRV01 ├─ Vector 0.62 :9000 ─► proxy / aggregator ─ HEC :18080 ─► nano v2.6+
+WS01 ─┘                         + Conduit                         OCSF 1.10.0 / nano/spool
 ```
 
 The aggregator uses one source-bound ingest token for each route:
@@ -46,23 +47,25 @@ WinRM when the host is short of memory. `ludus templates abort` stops packer
 but leaves its half-built VM running; remove that VM in Proxmox before
 building again.
 
-The SIEM VM must expose AVX2 for ClickHouse 26.6+. The role checks this before
-installing anything and reports the Proxmox CPU-model remediation (`host` or
-`x86-64-v3`) if the feature is hidden.
+The default `nano/spool` engine is pure Rust and does not require AVX2. If you
+explicitly opt into legacy ClickHouse (`nanosiem_storage_engine: clickhouse`),
+the SIEM VM must expose AVX2 (`host` or `x86-64-v3` CPU model); the role checks
+this before installing anything.
 
-Open `http://10.<range-octet>.10.10` over the Ludus WireGuard connection and
-log in as `admin@lab.local`. The password is generated once per range and is
-never committed. It is stored only on the SIEM VM, mode 0600, in
-`/root/.nano-lab-admin-password`; `/root/.nano-lab-admin` records the login URL
-and email for operator recovery. The aggregator reads the password through an
-Ansible delegated task. Nothing writes beneath the Ludus controller's
-read-only home.
+Open `http://10.<range-octet>.10.10:8080` (or port `80` if using legacy
+ClickHouse) over the Ludus WireGuard connection and log in as `admin@lab.local`.
+The password is generated once per range and is never committed. It is stored
+only on the SIEM VM, mode 0600, in `/root/.nano-lab-admin-password`;
+`/root/.nano-lab-admin` records the login URL and email for operator recovery.
+The aggregator reads the password through an Ansible delegated task. Nothing
+writes beneath the Ludus controller's read-only home.
 
 To confirm events are arriving, run `scripts/range-events.sh [siem-ip] [hours]`
 (defaults `10.1.10.10` and 6). It connects over SSH as `debian`, so it asks for
-that user's SSH and sudo passwords, and prints `nanosiem.ocsf_logs` counts by
-source, OCSF class and host. The query runs inside the `nano-clickhouse`
-container with the credentials it already holds.
+that user's SSH and sudo passwords, and prints OCSF event counts by source,
+class, and host. On `nano/spool` it queries the local `/api/search` endpoint
+using `/root/.nano-lab-admin`; on legacy ClickHouse ranges it falls back to
+`clickhouse-client` inside `nano-clickhouse`.
 
 ## Updating nano
 
@@ -74,9 +77,14 @@ ludus source add nano-rs-nano-ludus --all --force
 ludus range deploy -t user-defined-roles --only-roles NanoSIEM.nano_stack,NanoSIEM.nano_vector_aggregator
 ```
 
-This installs the release the source pins. For a different one (2.0.35 or
-later), set `nanosiem_version` in the SIEM's `role_vars` in your range config
-(`ludus range config get` / `set`) and rerun the deploy.
+This installs the release the source pins. Fresh ranges default to
+`nanosiem_storage_engine: spool` (`:8080` UI/API, `:18080` HEC). Existing
+ClickHouse ranges upgrading in place should pin `nanosiem_storage_engine: clickhouse`
+(and `nano_api_port: 80`, `nano_ingest_port: 8088` on the proxy). If you later
+run `./install.sh --cutover-to-nanostore` on a ClickHouse range, that in-place
+overlay keeps `:80`/`:8088` (do not switch it to the fresh `spool` role layout).
+For a different release, set `nanosiem_version` in the SIEM's `role_vars` in
+your range config (`ludus range config get` / `set`) and rerun the deploy.
 Don't drop that override until the pin catches up: nano can't go back to an
 older release.
 
@@ -90,6 +98,7 @@ older release.
 - `NANO_BASE_URL`
 - `NANO_REPO_URL`, `NANO_BRANCH`, and `NANO_INSTALL_DIR`
 - `NANO_SCHEMA_PROFILE=ocsf`
+- `NANO_STORAGE_ENGINE=spool` (default; or `clickhouse`)
 
 There is no private installer flag or role-side stack patch. The installer owns
 `.env`, image digest verification, resource sizing, database migration,
@@ -123,8 +132,9 @@ compares `https://get.nano.rs` with the tagged `install.sh` and reports a
 mismatch without failing; a mismatch usually means a newer release is out.
 
 The role refuses a source whose installer does not identify the v2 product line
-and OCSF/ClickHouse profile contract. It imports and deploys these OCSF parsers
-from `nano-rs/parsers` after the API becomes healthy:
+and selected storage engine contract (`nano/spool` by default, or `clickhouse`).
+It imports and deploys these OCSF parsers from `nano-rs/parsers` after the API
+becomes healthy:
 
 | Range lane | Route key | Parser |
 | --- | --- | --- |
@@ -168,12 +178,11 @@ A single shared token is intentionally unsupported.
 
 ## Vector versions
 
-The v2 server compose uses nano's feature-minimized Vector fork, which
-`install.sh` deploys and this range does not change. That server image omits
-the Vector and HEC sinks the Ludus edge hops need, so the collectors run the
-latest upstream Vector. The aggregator and Conduit sidecar use the full Alpine
-build, pinned to its multi-architecture digest. Alpine also provides the small
-wget/awk tools used by the aggregator healthcheck:
+Fresh `nano/spool` ranges run zero server-side Vector (legacy ClickHouse ranges
+still use nano's feature-minimized Vector fork deployed by `install.sh`). The
+range's edge collectors run upstream Vector 0.62: the aggregator and Conduit
+sidecar use the full Alpine build, pinned to its multi-architecture digest.
+Alpine also provides the small wget/awk tools used by the aggregator healthcheck:
 
 ```text
 timberio/vector:0.62.0-alpine
@@ -191,7 +200,7 @@ The range is five VMs on VLAN 10:
 
 | Address suffix | VM | Purpose |
 | --- | --- | --- |
-| `.10` | SIEM | nano v2 open core, OCSF, ClickHouse, Postgres, Vector, nginx |
+| `.10` | SIEM | nano v2.6+ open core, OCSF 1.10.0, `nano/spool`, Postgres, nginx |
 | `.11` | proxy | Vector aggregator plus Conduit |
 | `.20` | DC01 | Windows Server 2025 domain controller, Sysmon and Event Logs |
 | `.21` | SRV01 | Windows Server 2025 member server, Sysmon and Event Logs |
@@ -216,7 +225,7 @@ bash tests/check.sh
 The gate:
 
 - runs `ansible-lint` and an Ansible syntax check over every role;
-- enforces the v2/OCSF/ClickHouse policy and exact Vector pins;
+- enforces the v2.6+ `nano/spool` policy and exact Vector edge pins;
 - forbids the retired role/profile artifacts and shared aggregator tokens;
 - renders every Vector scenario from the actual role templates;
 - validates the rendered configs with the pinned Vector 0.62 image;

@@ -2,7 +2,7 @@
 galaxy_info:
   role_name: nano_stack
   author: NanoSIEM
-  description: Deploy nano v2 open core with OCSF on ClickHouse
+  description: Deploy nano v2 open core with OCSF 1.10.0 on nano/spool
   license: Apache-2.0
   min_ansible_version: "2.10"
   platforms:
@@ -19,7 +19,7 @@ galaxy_info:
     - security
     - monitoring
     - docker
-    - clickhouse
+    - ocsf
 
 dependencies:
   - role: geerlingguy.docker

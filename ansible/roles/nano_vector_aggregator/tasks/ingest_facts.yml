@@ -23,7 +23,16 @@
   ansible.builtin.set_fact:
     _nano_ingest_url: >-
       {{ (nano_ingest_url | length > 0) | ternary(nano_ingest_url,
-          'http://' ~ nanosiem_siem_ip ~ ':8088') | regex_replace('/+$', '') }}
+          'http://' ~ nanosiem_siem_ip ~ ':' ~ (nano_ingest_port | string)) | regex_replace('/+$', '') }}
+  when: nano_ingest_mode == 'hec'
+
+- name: Derive HEC indexer acknowledgement default
+  ansible.builtin.set_fact:
+    _nano_ingest_indexer_ack: >-
+      {{ (nano_ingest_indexer_acknowledgements | bool)
+         if (nano_ingest_indexer_acknowledgements is not none
+             and (nano_ingest_indexer_acknowledgements | string | trim | length > 0))
+         else (not (_nano_ingest_url is match('^https?://[^/]+:18080$'))) }}
   when: nano_ingest_mode == 'hec'
 
 # The tokens the sinks use: the operator's per-source tokens, plus (open-core)
@@ -46,7 +55,8 @@
     _nano_api_url: >-
       {{ ((nano_api_url | length > 0) | ternary(nano_api_url,
           (nano_ingest_url | length == 0 and nanosiem_siem_ip | length > 0)
-          | ternary('http://' ~ nanosiem_siem_ip, ''))) | regex_replace('/+$', '') }}
+          | ternary('http://' ~ nanosiem_siem_ip ~ ('' if (nano_api_port | int) == 80 else ':' ~ (nano_api_port | string)), '')))
+         | regex_replace('/+$', '') }}
   when: nano_ingest_mode == 'hec'
 
 # NAN-3841: the in-range SIEM's admin password is random per range and kept on

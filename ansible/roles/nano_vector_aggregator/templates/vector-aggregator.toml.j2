@@ -82,7 +82,7 @@ compression = "{{ nano_ingest_compression }}"
 # and hides event_id/event_data from the OCSF parsers.
 encoding.codec = "text"
 acknowledgements.enabled = true
-acknowledgements.indexer_acknowledgements_enabled = {{ ((nano_ingest_indexer_acknowledgements | string | length > 0) | ternary(nano_ingest_indexer_acknowledgements | bool, true)) | lower }}
+acknowledgements.indexer_acknowledgements_enabled = {{ (_nano_ingest_indexer_ack | default(false) | bool) | lower }}
 {% if _nano_ingest_url is match('https://') %}
 tls.verify_certificate = {{ nano_ingest_tls_verify | bool | lower }}
 {% endif %}
