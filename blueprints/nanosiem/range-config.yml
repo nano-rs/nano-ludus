@@ -2,9 +2,9 @@
 #
 # Topology:
 #   [Win DC01]  ─┐  event logs ──► Vector agent ──┐
-#   [Win SRV01] ─┤  HTTP traffic ──► Conduit ───┤──► [Proxy/Aggregator] ──HEC──► [SIEM]
-#   [Win WS01]  ─┘  (MITM + CA trust)          │    (Vector + Conduit)          (v2 OCSF)
-#                                                └──► (Debian .10.11)             (ClickHouse)
+#   [Win SRV01] ─┤  HTTP traffic ──► Conduit ───┤──► [Proxy/Aggregator] ──HEC :18080──► [SIEM]
+#   [Win WS01]  ─┘  (MITM + CA trust)          │    (Vector + Conduit)                  (v2.6+ OCSF 1.10.0)
+#                                                └──► (Debian .10.11)                     (nano/spool)
 #
 # VLAN 10: 10.x.10.0/24 (where x = your Ludus range's second octet)
 #
@@ -42,7 +42,7 @@ defaults:
 
 ludus:
   # =========================================================================
-  # SIEM Box - nano v2 open core: OCSF, ClickHouse, Postgres, Vector
+  # SIEM Box - nano v2.6+ open core: OCSF 1.10.0, nano/spool, Postgres
   # =========================================================================
   - vm_name: "{{ range_id }}-nanosiem"
     hostname: "{{ range_id }}-SIEM"

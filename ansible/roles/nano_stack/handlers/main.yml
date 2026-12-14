@@ -1,6 +1,9 @@
 ---
 - name: Restart nano v2
   ansible.builtin.command:
-    cmd: docker compose -f docker-compose.opensource.yml up -d
+    cmd: >-
+      docker compose --env-file .env -f {{ 'deploy/compose/docker-compose.nanostore.yml'
+      if nanosiem_storage_engine in ['spool', 'nanostore']
+      else 'docker-compose.opensource.yml' }} up -d
     chdir: "{{ nanosiem_install_dir }}"
   changed_when: true

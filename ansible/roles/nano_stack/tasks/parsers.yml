@@ -1,8 +1,15 @@
 ---
 # Import and deploy the range OCSF parsers from nano-rs/parsers.
+# Uses _nanosiem_local_api_base set in tasks/main.yml (falls back if included standalone).
+- name: Ensure local nano API base URL is set
+  ansible.builtin.set_fact:
+    _nanosiem_local_api_base: >-
+      http://localhost{{ '' if (nanosiem_web_port | int) == 80 else ':' ~ (nanosiem_web_port | string) }}
+  when: _nanosiem_local_api_base is not defined
+
 - name: Log in as the lab admin
   ansible.builtin.uri:
-    url: "http://localhost/api/auth/login"
+    url: "{{ _nanosiem_local_api_base }}/api/auth/login"
     method: POST
     body_format: json
     body:
@@ -19,14 +26,14 @@
 
 - name: List parser repositories
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories"
     headers: "{{ _nanosiem_auth }}"
   register: _nanosiem_repos
   no_log: true
 
 - name: Add nano-rs/parsers
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories"
     method: POST
     headers: "{{ _nanosiem_auth }}"
     body_format: json
@@ -47,14 +54,14 @@
 
 - name: Sync the parser repository
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories/{{ _nanosiem_repo_id }}/sync"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories/{{ _nanosiem_repo_id }}/sync"
     method: POST
     headers: "{{ _nanosiem_auth }}"
   no_log: true
 
 - name: Wait for parser repository sync
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories/{{ _nanosiem_repo_id }}/sync/status"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories/{{ _nanosiem_repo_id }}/sync/status"
     headers: "{{ _nanosiem_auth }}"
   register: _nanosiem_sync
   until: _nanosiem_sync.json.status in ['success', 'failed', 'error']
@@ -65,7 +72,7 @@
 
 - name: List the repository parsers
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories/{{ _nanosiem_repo_id }}/parsers?limit=1000"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories/{{ _nanosiem_repo_id }}/parsers?limit=1000"
     headers: "{{ _nanosiem_auth }}"
   register: _nanosiem_catalog
   no_log: true
@@ -92,7 +99,7 @@
 
 - name: Import parsers not imported yet
   ansible.builtin.uri:
-    url: "http://localhost/api/parser-repositories/{{ _nanosiem_repo_id }}/parsers/import/{{ item.file_path | urlencode | replace('/', '%2F') }}"
+    url: "{{ _nanosiem_local_api_base }}/api/parser-repositories/{{ _nanosiem_repo_id }}/parsers/import/{{ item.file_path | urlencode | replace('/', '%2F') }}"
     method: POST
     headers: "{{ _nanosiem_auth }}"
     body_format: json
@@ -114,7 +121,7 @@
 
 - name: Read parser log sources
   ansible.builtin.uri:
-    url: "http://localhost/api/log-sources/{{ item }}"
+    url: "{{ _nanosiem_local_api_base }}/api/log-sources/{{ item }}"
     headers: "{{ _nanosiem_auth }}"
   loop: "{{ _nanosiem_log_sources }}"
   register: _nanosiem_log_source_results
@@ -122,7 +129,7 @@
 
 - name: Deploy parser log sources not live yet
   ansible.builtin.uri:
-    url: "http://localhost/api/log-sources/{{ item.json.id }}/deploy"
+    url: "{{ _nanosiem_local_api_base }}/api/log-sources/{{ item.json.id }}/deploy"
     method: POST
     headers: "{{ _nanosiem_auth }}"
     timeout: 120
