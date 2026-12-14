@@ -37,7 +37,7 @@
            | regex_findall('(?m)^COMPOSE_PROJECT_NAME=(.*)$') | last | default('')
            | trim | replace('"', '') | replace("'", '') | replace(' ', ''))
           if _nanosiem_engine_env.stat.exists else '')
-         | default(nanosiem_install_dir | basename, true)
+         | default(nanosiem_install_dir | regex_replace('/+$', '') | basename, true)
          | lower | regex_replace('[^a-z0-9_-]', '') | regex_replace('^[_-]+', '') }}
   no_log: true
 
@@ -46,6 +46,8 @@
     _nanosiem_engine_env_content: {}
   no_log: true
 
+# The cutover writes NANO_STORAGE_INPLACE=1 before it records the engine, so
+# the flag alone marks a cut-over (or mid-cutover) install.
 - name: Refuse an in-place nano/spool cutover install
   ansible.builtin.fail:
     msg: >-
@@ -54,9 +56,7 @@
       start a second stack beside it. On the SIEM, upgrade it with
       'scripts/nano upgrade --bundle <release-bundle>' and check it with
       'scripts/nano health', or remove NanoSIEM.nano_stack from the SIEM's roles.
-  when:
-    - _nanosiem_recorded_inplace == '1'
-    - _nanosiem_recorded_engine in ['spool', 'nanostore']
+  when: _nanosiem_recorded_inplace == '1'
 
 - name: Refuse an unrecognized recorded engine
   ansible.builtin.fail:

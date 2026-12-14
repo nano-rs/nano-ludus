@@ -31,9 +31,15 @@ done < "$VOLUMES"
 exit 0
 STUB
 chmod +x "$TMP/docker-bin/docker"
-# For the no-docker cases: ansible-playbook alone, plus the system bin dirs.
+# For the no-docker cases: the system bin dirs and ansible-playbook, linked
+# one by one so a docker in /usr/bin (as on Linux) stays out.
 mkdir -p "$TMP/nodocker-bin"
-ln -s "$(command -v ansible-playbook)" "$TMP/nodocker-bin/ansible-playbook"
+for dir in /usr/sbin /sbin /usr/bin /bin; do
+    for tool in "$dir"/*; do
+        [[ "$(basename "$tool")" == docker ]] || ln -sf "$tool" "$TMP/nodocker-bin/"
+    done
+done
+ln -sf "$(command -v ansible-playbook)" "$TMP/nodocker-bin/ansible-playbook"
 
 # Base64 of the secret lines below: slurp output is base64, so a dropped
 # no_log would show these rather than the plain text.
@@ -42,18 +48,21 @@ SECRET_B64=(TkFOT19JTkdFU1RfVE9LRU49dGVzdC1zZWNyZXQ TkFOT19BRE1JTl9QQVNTV09SRD10
 fails=0
 # check <case> <requested engine> <expect> <.env or "-" for none> [volumes] [options]
 # expect: ok, fail (an engine-switch refusal) or fail:<text in the message>.
-# options: nodocker (no docker on PATH), dockerfail, checkmode, dir=<install dir name>.
+# options: nodocker (no docker on PATH), dockerfail, checkmode, slash (trailing
+# slash on the install dir), dir=<install dir name>.
 check() {
     local name=$1 engine=$2 expect=$3 env=$4 volumes=${5:-} opts=${6:-}
     local dirname=nano path="$TMP/docker-bin:$PATH" docker_rc="" rc=0 passed=0
     local want="The role never switches engines"
     local -a mode=()
-    if [[ "$opts" == *nodocker* ]]; then path="$TMP/nodocker-bin:/usr/bin:/bin:/usr/sbin:/sbin"; fi
+    if [[ "$opts" == *nodocker* ]]; then path="$TMP/nodocker-bin"; fi
     if [[ "$opts" == *dockerfail* ]]; then docker_rc=1; fi
     if [[ "$opts" == *checkmode* ]]; then mode=(--check); fi
     if [[ "$opts" =~ dir=([a-z]+) ]]; then dirname=${BASH_REMATCH[1]}; fi
     if [[ "$expect" == fail:* ]]; then want=${expect#fail:}; expect=fail; fi
-    local dir="$TMP/$name/$dirname" log="$TMP/$name.log"
+    local dir="$TMP/$name/$dirname" log="$TMP/$name.log" dir_arg
+    dir_arg=$dir
+    if [[ "$opts" == *slash* ]]; then dir_arg="$dir/"; fi
     mkdir -p "$dir"
     [[ "$env" == "-" ]] || printf '%b' "$env" > "$dir/.env"
     printf '%b' "$volumes" > "$TMP/$name.volumes"
@@ -62,7 +71,7 @@ check() {
     fi
     PATH=$path DOCKER_RC=$docker_rc VOLUMES="$TMP/$name.volumes" \
         ansible-playbook -vvv "${mode[@]}" -i "$HERE/../inventory.ini" "$HERE/guard.yml" \
-        -e "nanosiem_install_dir=$dir" -e "nanosiem_storage_engine=$engine" > "$log" 2>&1 < /dev/null || rc=$?
+        -e "nanosiem_install_dir=$dir_arg" -e "nanosiem_storage_engine=$engine" > "$log" 2>&1 < /dev/null || rc=$?
     if [[ "$expect" == ok ]]; then
         [[ $rc -eq 0 ]] && passed=1
     elif [[ $rc -ne 0 ]] && grep -qF "$want" "$log"; then
@@ -100,6 +109,8 @@ check spool-to-clickhouse   clickhouse fail 'NANO_STORAGE_ENGINE=nanostore\n'
 check last-line-wins        spool      fail 'NANO_STORAGE_ENGINE=nanostore\nNANO_STORAGE_ENGINE=clickhouse\n'
 check unknown-engine        clickhouse 'fail:which is not spool, nanostore or clickhouse' 'NANO_STORAGE_ENGINE=clickhouse2\n'
 check inplace-spool         spool      'fail:NANO_STORAGE_INPLACE=1' 'NANO_STORAGE_ENGINE=nanostore\nNANO_STORAGE_INPLACE=1\n'
+check trailing-slash        spool      fail "$PW" "$CH" slash
+check inplace-unrecorded    clickhouse 'fail:NANO_STORAGE_INPLACE=1' "${PW}NANO_STORAGE_INPLACE=1\n" "$CH"
 check inplace-clickhouse    clickhouse 'fail:NANO_STORAGE_INPLACE=1' 'NANO_STORAGE_ENGINE=nanostore\nNANO_STORAGE_INPLACE="1"\n'
 
 if [[ $fails -ne 0 ]]; then
