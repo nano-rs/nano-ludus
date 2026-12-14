@@ -81,11 +81,14 @@ This installs the release the source pins. Fresh ranges default to
 `nanosiem_storage_engine: spool` (`:8080` UI/API, `:18080` HEC). Existing
 ClickHouse ranges upgrading in place should pin `nanosiem_storage_engine: clickhouse`
 (and `nano_api_port: 80`, `nano_ingest_port: 8088` on the proxy). If you
-don't, the SIEM role stops before it changes anything: it reads the engine the
-install records in `/opt/nano/.env` (or finds the ClickHouse data volume of an
-install from before v2.6) and never switches engines on its own. If you later
+don't, the SIEM role stops before it changes anything: it reads the engine
+recorded in `/opt/nano/.env`, or, since ClickHouse installs don't record one,
+looks for the install's ClickHouse data volume, and never switches engines on
+its own. If you later
 run `./install.sh --cutover-to-nanostore` on a ClickHouse range, that in-place
-overlay keeps `:80`/`:8088` (do not switch it to the fresh `spool` role layout).
+overlay keeps `:80`/`:8088` and the SIEM role stops managing it (it refuses any
+install with `NANO_STORAGE_INPLACE=1`); upgrade it on the SIEM with
+`scripts/nano upgrade --bundle <release-bundle>`.
 For a different release, set `nanosiem_version` in the SIEM's `role_vars` in
 your range config (`ludus range config get` / `set`) and rerun the deploy.
 Don't drop that override until the pin catches up: nano can't go back to an
