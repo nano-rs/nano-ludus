@@ -1,0 +1,115 @@
+---
+# An existing install keeps its storage engine. Without this, a ClickHouse
+# range that pulls a newer nano-ludus picks up the spool default and gets a
+# second, empty stack on other ports. install.sh refuses an engine switch only
+# when .env records NANO_STORAGE_ENGINE, and ClickHouse installs (before and
+# since v2.6) do not write it, so the role checks before it changes anything.
+- name: Check for an existing install's settings
+  ansible.builtin.stat:
+    path: "{{ nanosiem_install_dir }}/.env"
+  register: _nanosiem_engine_env
+
+- name: Read the existing install's settings
+  ansible.builtin.slurp:
+    src: "{{ nanosiem_install_dir }}/.env"
+  register: _nanosiem_engine_env_content
+  no_log: true
+  when: _nanosiem_engine_env.stat.exists
+
+# Parsed the way install.sh's env_value does: the last KEY= line wins, with
+# quotes and whitespace removed and the engine lowercased (no backslashes:
+# Jinja would unescape them before the regex saw them). Only these three
+# values leave the no_log tasks; the raw .env is dropped right after.
+- name: Read the recorded storage settings
+  ansible.builtin.set_fact:
+    _nanosiem_recorded_engine: >-
+      {{ (_nanosiem_engine_env_content.content | b64decode
+          | regex_findall('(?m)^NANO_STORAGE_ENGINE=(.*)$') | last | default('')
+          | trim | replace('"', '') | replace("'", '') | replace(' ', '') | lower)
+         if _nanosiem_engine_env.stat.exists else '' }}
+    _nanosiem_recorded_inplace: >-
+      {{ (_nanosiem_engine_env_content.content | b64decode
+          | regex_findall('(?m)^NANO_STORAGE_INPLACE=(.*)$') | last | default('')
+          | trim | replace('"', '') | replace("'", '') | replace(' ', ''))
+         if _nanosiem_engine_env.stat.exists else '' }}
+    _nanosiem_compose_project: >-
+      {{ ((_nanosiem_engine_env_content.content | b64decode
+           | regex_findall('(?m)^COMPOSE_PROJECT_NAME=(.*)$') | last | default('')
+           | trim | replace('"', '') | replace("'", '') | replace(' ', ''))
+          if _nanosiem_engine_env.stat.exists else '')
+         | default(nanosiem_install_dir | regex_replace('/+$', '') | basename, true)
+         | lower | regex_replace('[^a-z0-9_-]', '') | regex_replace('^[_-]+', '') }}
+  no_log: true
+
+- name: Drop the raw settings
+  ansible.builtin.set_fact:
+    _nanosiem_engine_env_content: {}
+  no_log: true
+
+# The cutover writes NANO_STORAGE_INPLACE=1 before it records the engine, so
+# the flag alone marks a cut-over (or mid-cutover) install.
+- name: Refuse an in-place nano/spool cutover install
+  ansible.builtin.fail:
+    msg: >-
+      {{ nanosiem_install_dir }} was cut over to nano/spool in place
+      (NANO_STORAGE_INPLACE=1). The role does not manage that layout and would
+      start a second stack beside it. On the SIEM, upgrade it with
+      'scripts/nano upgrade --bundle <release-bundle>' and check it with
+      'scripts/nano health', or remove NanoSIEM.nano_stack from the SIEM's roles.
+  when: _nanosiem_recorded_inplace == '1'
+
+- name: Refuse an unrecognized recorded engine
+  ansible.builtin.fail:
+    msg: >-
+      {{ nanosiem_install_dir }}/.env records NANO_STORAGE_ENGINE={{ _nanosiem_recorded_engine }},
+      which is not spool, nanostore or clickhouse. install.sh refuses it too; fix
+      that line on the SIEM and rerun the deploy.
+  when:
+    - _nanosiem_recorded_engine | length > 0
+    - _nanosiem_recorded_engine not in ['spool', 'nanostore', 'clickhouse']
+
+# Without a recorded engine, this install's ClickHouse data volume (scoped to
+# its Compose project, as install.sh does) marks a ClickHouse install. An
+# install that stopped before creating it is not treated as ClickHouse. A
+# host without docker yet has no volumes; any other docker failure stops the
+# deploy rather than guessing.
+- name: Look for this install's ClickHouse data volume
+  ansible.builtin.shell: |
+    command -v docker >/dev/null 2>&1 || exit 3
+    docker volume ls -q \
+      --filter label=com.docker.compose.project={{ _nanosiem_compose_project | quote }} \
+      --filter label=com.docker.compose.volume=nano-clickhouse-data
+  register: _nanosiem_engine_volumes
+  changed_when: false
+  failed_when: _nanosiem_engine_volumes.rc not in [0, 3]
+  check_mode: false
+  when:
+    - _nanosiem_engine_env.stat.exists
+    - _nanosiem_recorded_engine | length == 0
+    - _nanosiem_compose_project | length > 0
+
+- name: Work out the existing storage engine
+  ansible.builtin.set_fact:
+    _nanosiem_existing_engine: >-
+      {{ 'nanostore' if _nanosiem_recorded_engine in ['spool', 'nanostore']
+         else _nanosiem_recorded_engine if _nanosiem_recorded_engine | length > 0
+         else 'clickhouse' if (_nanosiem_engine_volumes.stdout | default('') | trim | length > 0)
+         else '' }}
+    _nanosiem_requested_engine: "{{ 'nanostore' if _nanosiem_is_spool | bool else 'clickhouse' }}"
+
+- name: Refuse to switch the storage engine
+  ansible.builtin.fail:
+    msg: >-
+      {{ nanosiem_install_dir }} already runs the
+      {{ 'nano/spool' if _nanosiem_existing_engine == 'nanostore' else 'ClickHouse' }}
+      engine, and this deploy asks for
+      {{ 'nano/spool' if _nanosiem_requested_engine == 'nanostore' else 'ClickHouse' }}.
+      The role never switches engines. To keep this install, set
+      nanosiem_storage_engine: {{ 'spool' if _nanosiem_existing_engine == 'nanostore' else 'clickhouse' }}
+      in the SIEM's role_vars{{ ', and nano_api_port: 80 and nano_ingest_port: 8088
+      in the proxy role_vars. Moving a ClickHouse install to nano/spool is a cutover
+      (./install.sh --cutover-to-nanostore on the SIEM), not a role setting; see
+      "Updating nano" in the README' if _nanosiem_existing_engine == 'clickhouse' else '' }}.
+  when:
+    - _nanosiem_existing_engine | length > 0
+    - _nanosiem_existing_engine != _nanosiem_requested_engine
