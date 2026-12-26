@@ -16,6 +16,10 @@
     _nanosiem_local_api_base: >-
       http://localhost{{ '' if (nanosiem_web_port | int) == 80 else ':' ~ (nanosiem_web_port | string) }}
 
+# An existing install keeps its storage engine (tasks/engine_guard.yml).
+- name: Keep the existing install's storage engine
+  ansible.builtin.include_tasks: engine_guard.yml
+
 # ClickHouse 26.6+ has no amd64 compatibility image and requires AVX2.
 # nano/spool is pure Rust and does not require AVX2; only enforce AVX2 when
 # explicitly deploying the legacy ClickHouse engine.

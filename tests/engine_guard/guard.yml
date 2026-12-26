@@ -1,0 +1,15 @@
+---
+# Runs nano_stack's engine guard (tasks/engine_guard.yml) on its own.
+# tests/engine_guard/run.sh supplies nanosiem_install_dir and the engine.
+- name: Engine guard
+  hosts: localhost
+  gather_facts: false
+  vars:
+    nanosiem_storage_engine: spool
+  tasks:
+    - name: Derive the requested engine as main.yml does
+      ansible.builtin.set_fact:
+        _nanosiem_is_spool: "{{ nanosiem_storage_engine in ['spool', 'nanostore'] }}"
+
+    - name: Run the guard
+      ansible.builtin.include_tasks: ../../ansible/roles/nano_stack/tasks/engine_guard.yml

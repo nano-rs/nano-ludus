@@ -237,6 +237,9 @@ python3 "$ROOT/tests/hec_wire.py" || bad "HEC wire proof"
 step "source-bound token provisioning"
 bash "$ROOT/tests/provision/run.sh" < /dev/null || bad "token provisioning"
 
+step "storage engine guard"
+bash "$ROOT/tests/engine_guard/run.sh" < /dev/null || bad "storage engine guard"
+
 if [[ -n "${KEEP_RENDERED:-}" ]]; then
     rm -rf "$KEEP_RENDERED"
     cp -r "$OUT" "$KEEP_RENDERED"
